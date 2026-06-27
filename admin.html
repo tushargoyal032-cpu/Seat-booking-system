@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" />
+  <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+  <meta http-equiv="Referrer-Policy" content="strict-origin-when-cross-origin" />  <title>Desk Booking - Admin</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.1/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div class="app" style="max-width:1100px">
+    <header class="header">
+      <div>
+        <h1>Admin - Desk Booking</h1>
+        <p class="sub">Review lifecycle events for bookings, check-ins, WFH, and cancellations.</p>
+      </div>
+      <div class="user-panel">
+        <button id="backBtn" class="btn secondary" type="button">Back to Booking UI</button>
+      </div>
+    </header>
+
+    <main class="main" style="grid-template-columns: 420px 1fr;">
+      <section class="controls">
+        <div class="control actions" style="margin-top:10px">
+          <button id="adminLoginBtn" class="btn" type="button">Secure Login</button>
+          <button id="adminLogoutBtn" class="btn secondary" type="button">Logout</button>
+        </div>
+        <div class="admin-note" style="margin-bottom:10px">Admin credentials are entered through a prompt and are never rendered on this page.</div>
+
+        <div class="message" id="message" aria-live="polite"></div>
+
+        <div class="subsection-title">User onboarding</div>
+        <div class="window" style="margin-bottom:10px">
+          <label class="label" for="userUpload">Upload users from CSV or Excel</label>
+          <input id="userUpload" class="input" type="file" accept=".csv,.xlsx,.xls" />
+          <div class="control actions" style="margin-top:8px">
+            <button id="importUsersBtn" class="btn secondary" type="button">Import users</button>
+            <button id="downloadTemplateBtn" class="btn secondary" type="button">Download template</button>
+            <button id="clearUsersBtn" class="btn secondary" type="button">Clear list</button>
+          </div>
+          <div class="admin-note" style="margin-top:8px">Use columns like userId/id, name/fullName, email. You can open the downloaded template in Excel and save it as .xlsx or .csv. The imported users become available in the booking UI immediately.</div>
+          <div id="userImportSummary" class="summary-panel" style="margin-top:8px"></div>
+        </div>
+
+        <div class="control">
+          <label class="label" for="activeUserSelect">Active booking user</label>
+          <select id="activeUserSelect" class="select"></select>
+        </div>
+
+        <div class="subsection-title">Admin controls</div>
+        <div class="window" style="margin-bottom:10px">
+          <div style="color:var(--muted)">Admin access is session-protected and expires automatically.</div>
+          <div class="admin-note">Use the admin credentials configured for this deployment.</div>
+        </div>
+
+        <div class="control">
+          <div id="adminSummary" class="window summary-panel" aria-live="polite"></div>
+        </div>
+
+        <div class="control actions">
+          <button id="refreshBtn" class="btn secondary" type="button">Refresh Logs</button>
+          <button id="exportBtn" class="btn secondary" type="button" style="margin-left:10px">Export</button>
+          <button id="resetBtn" class="btn secondary" type="button" style="margin-left:10px">Reset Lifecycle</button>
+        </div>
+
+        <div class="subsection-title" style="margin-top:14px">Log filters</div>
+        <div class="window" style="padding:12px 12px">
+          <label class="label" style="margin-top:0">Show only action type</label>
+          <select id="filterType" class="select" style="margin-top:6px">
+            <option value="ALL">All</option>
+            <option value="BOOKED">Booked</option>
+            <option value="CHECKED_IN">Checked-in</option>
+            <option value="WFH">WFH</option>
+            <option value="CANCELED">Canceled</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="map">
+        <div class="subsection-title">All Lifecycle Records</div>
+        <div id="adminRecords" class="admin-records"></div>
+      </section>
+    </main>
+
+    <footer class="footer">Uses the same <code>localStorage</code> keys as the booking page.</footer>
+  </div>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+
+      const LS_KEYS = {
+        lifecycle: 'deskbook.lifecycle.v1',
+        lifecycleLogs: 'deskbook.lifecycleLogs.v1',
+        adminSession: 'deskbook.adminSession.v1',
+        users: 'deskbook.users.v1',
+        bookings: 'deskbook.bookings.v1',
+        userBookings: 'deskbook.userBookings.v1',
+      };
+
+      const SAMPLE_USERS = [
+        { id: '101', name: 'Alice Johnson', email: 'alice@example.com' },
+        { id: '102', name: 'Bob Smith', email: 'bob@example.com' },
+        { id: '103', name: 'Clara Davis', email: 'clara@example.com' },
+      ];
+
+      const LIFECYCLE = {
+        BOOKED: 'BOOKED',
+        CHECKED_IN: 'CHECKED_IN',
+        WFH: 'WFH',
+        CANCELED: 'CANCELED',
+      };
+
+      const ADMIN = { user: 'admin', pass: 'Password-123' };
+      const SESSION_TTL_MS = 30 * 60 * 1000;
+
+      function setMessage(text, kind) {
+        const el = $('message');
+        if (!el) return;
+        el.textContent = text || '';
+        el.classList.remove('ok', 'err');
+        if (kind) el.classList.add(kind);
+      }
+
+      function readJSON(key, fallback) {
+        try {
+          const raw = localStorage.getItem(key);
+          return raw ? JSON.parse(raw) : fallback;
+        } catch {
+          return fallback;
+        }
+      }
+
+      function getLifecycleLogsStore() {
+        return readJSON(LS_KEYS.lifecycleLogs, []);
+      }
+
+      function getLifecycleRecordsAll() {
+        return getLifecycleLogsStore();
+      }
+
+      function getUsersStore() {
+        return readJSON(LS_KEYS.users, []);
+      }
+
+      function seedSampleUsers() {
+        const existing = getUsersStore();
+        if (Array.isArray(existing) && existing.length) return;
+        setUsersStore(SAMPLE_USERS);
+      }
+
+      function setUsersStore(users) {
+        localStorage.setItem(LS_KEYS.users, JSON.stringify(Array.isArray(users) ? users : []));
+      }
+
+      function getActiveUserId() {
+        const raw = localStorage.getItem('deskbook.activeUser.v1');
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        const users = getUsersStore();
+        return users.length ? Number(users[0].id) || 1 : 1;
+      }
+
+      function setActiveUserId(userId) {
+        const parsed = Number(userId);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          localStorage.setItem('deskbook.activeUser.v1', String(parsed));
+          return parsed;
+        }
+        return 1;
+      }
+
+      function getRowValue(row, aliases) {
+        if (!row || typeof row !== 'object') return '';
+        const normalized = {};
+        Object.entries(row).forEach(([key, value]) => {
+          normalized[String(key).trim().toLowerCase()] = value;
+        });
+
+        for (const alias of aliases) {
+          const direct = row?.[alias];
+          if (direct !== undefined && direct !== null && String(direct).trim() !== '') return direct;
+          const normalizedKey = String(alias).trim().toLowerCase();
+          if (normalized[normalizedKey] !== undefined && normalized[normalizedKey] !== null && String(normalized[normalizedKey]).trim() !== '') return normalized[normalizedKey];
+          const spacedKey = String(alias).trim().replace(/\s+/g, ' ');
+          if (row?.[spacedKey] !== undefined && row?.[spacedKey] !== null && String(row?.[spacedKey]).trim() !== '') return row?.[spacedKey];
+        }
+        return '';
+      }
+
+      function normalizeUserRecord(row, index) {
+        const rawId = getRowValue(row, ['userId', 'id', 'employeeId', 'employee id', 'Employee ID', 'user id', 'User ID']);
+        const rawName = getRowValue(row, ['name', 'fullName', 'full name', 'employeeName', 'employee name', 'Employee Name', 'User Name', 'user name']);
+        const rawEmail = getRowValue(row, ['email', 'emailAddress', 'email address', 'Email Address', 'Email']);
+        const id = rawId === '' || rawId === undefined || rawId === null ? String(index + 1) : String(rawId);
+        const name = rawName === '' || rawName === undefined || rawName === null ? `User ${index + 1}` : String(rawName).trim();
+        const email = rawEmail === '' || rawEmail === undefined || rawEmail === null ? '' : String(rawEmail).trim();
+        return { id, name, email };
+      }
+
+      function parseCsv(text) {
+        const rows = [];
+        const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '');
+        if (!lines.length) return rows;
+
+        const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+        for (let i = 1; i < lines.length; i += 1) {
+          const values = [];
+          let current = '';
+          let inQuotes = false;
+          for (let j = 0; j < lines[i].length; j += 1) {
+            const ch = lines[i][j];
+            if (ch === '"') {
+              if (inQuotes && lines[i][j + 1] === '"') {
+                current += '"';
+                j += 1;
+              } else {
+                inQuotes = !inQuotes;
+              }
+            } else if (ch === ',' && !inQuotes) {
+              values.push(current.trim());
+              current = '';
+            } else {
+              current += ch;
+            }
+          }
+          values.push(current.trim());
+          const row = {};
+          headers.forEach((header, idx) => {
+            row[header] = values[idx] || '';
+          });
+          rows.push(row);
+        }
+        return rows;
+      }
+
+      function parseUserImportRows(file) {
+        return new Promise((resolve, reject) => {
+          const name = (file?.name || '').toLowerCase();
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              if (name.endsWith('.csv')) {
+                const rows = parseCsv(String(reader.result || ''));
+                resolve(rows.map(normalizeUserRecord));
+                return;
+              }
+
+              if (window.XLSX && (name.endsWith('.xlsx') || name.endsWith('.xls'))) {
+                const workbook = window.XLSX.read(reader.result, { type: 'array' });
+                const sheet = workbook.Sheets[workbook.SheetNames[0]];
+                const rows = window.XLSX.utils.sheet_to_json(sheet, { defval: '' });
+                resolve(rows.map((row, index) => normalizeUserRecord(row, index)));
+                return;
+              }
+
+              reject(new Error('Unsupported file type. Please upload CSV or Excel (.xlsx/.xls).'));
+            } catch (error) {
+              reject(error);
+            }
+          };
+          reader.onerror = () => reject(new Error('Could not read the selected file.'));
+
+          if (name.endsWith('.csv')) {
+            reader.readAsText(file);
+          } else if (name.endsWith('.xlsx') || name.endsWith('.xls')) {
+            reader.readAsArrayBuffer(file);
+          } else {
+            reject(new Error('Unsupported file type. Please upload CSV or Excel (.xlsx/.xls).'));
+          }
+        });
+      }
+
+      function downloadUserTemplate() {
+        const template = 'userId,name,email\n101,Alice Johnson,alice@example.com\n102,Bob Smith,bob@example.com\n';
+        const blob = new Blob([template], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'deskbook-users-template.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      async function importUsersFromFile() {
+        const input = $('userUpload');
+        const file = input?.files?.[0];
+        if (!file) {
+          setMessage('Please choose a CSV or Excel file first.', 'err');
+          return;
+        }
+
+        try {
+          const rows = await parseUserImportRows(file);
+          const normalized = rows.filter((row) => row?.name && String(row.name).trim());
+          if (!normalized.length) {
+            setMessage('No usable user rows were found in the file.', 'err');
+            return;
+          }
+          setUsersStore(normalized);
+          renderUserImportSummary();
+          setMessage(`Imported ${normalized.length} users. They can now be selected in the booking UI.`, 'ok');
+        } catch (error) {
+          setMessage(error.message || 'Failed to import users.', 'err');
+        }
+      }
+
+      function clearImportedUsers() {
+        setUsersStore([]);
+        renderUserImportSummary();
+        setMessage('Imported user list cleared.', null);
+      }
+
+      function renderUserImportSummary() {
+        seedSampleUsers();
+        const host = $('userImportSummary');
+        if (!host) return;
+        const users = getUsersStore();
+        host.innerHTML = `
+          <div class="summary-grid">
+            <div class="summary-card"><div class="summary-label">Onboarded users</div><div class="summary-value">${users.length}</div></div>
+            <div class="summary-card"><div class="summary-label">Sample</div><div class="summary-value">${users[0]?.name || 'None'}</div></div>
+          </div>
+        `;
+        renderActiveUserSelector();
+      }
+
+      function renderActiveUserSelector() {
+        const select = $('activeUserSelect');
+        if (!select) return;
+        const users = getUsersStore();
+        select.innerHTML = '';
+        if (!users.length) {
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = 'No users imported';
+          select.appendChild(placeholder);
+          return;
+        }
+
+        users.forEach((user) => {
+          const option = document.createElement('option');
+          option.value = String(user.id);
+          option.textContent = `${user.name || `User ${user.id}`} (${user.id})`;
+          select.appendChild(option);
+        });
+
+        select.value = String(getActiveUserId());
+        select.onchange = () => {
+          setActiveUserId(select.value);
+          setMessage('Active booking user updated.', 'ok');
+          if (window.opener || window.parent !== window) {
+            window.dispatchEvent(new Event('storage'));
+          }
+        };
+      }
+
+      function adminLogin() {
+        const user = window.prompt('Admin username');
+        const pass = window.prompt('Admin password');
+
+        if (user === ADMIN.user && pass === ADMIN.pass) {
+          sessionStorage.setItem(LS_KEYS.adminSession, JSON.stringify({ ok: true, at: new Date().toISOString(), expiresAt: Date.now() + SESSION_TTL_MS }));
+          setAdminActionsEnabled(true);
+          setMessage('Admin access granted.', 'ok');
+          renderAdminRecords();
+          renderUserImportSummary();
+          return;
+        }
+
+        sessionStorage.removeItem(LS_KEYS.adminSession);
+        setAdminActionsEnabled(false);
+        setMessage('Admin login failed.', 'err');
+      }
+
+      function adminLogout() {
+        sessionStorage.removeItem(LS_KEYS.adminSession);
+        setAdminActionsEnabled(false);
+        setMessage('Logged out.', null);
+      }
+
+      function adminIsAuthed() {
+        try {
+          const raw = sessionStorage.getItem(LS_KEYS.adminSession);
+          if (!raw) return false;
+          const session = JSON.parse(raw);
+          if (!session?.ok) return false;
+          if (Number(session.expiresAt || 0) < Date.now()) {
+            sessionStorage.removeItem(LS_KEYS.adminSession);
+            return false;
+          }
+          return true;
+        } catch {
+          sessionStorage.removeItem(LS_KEYS.adminSession);
+          return false;
+        }
+      }
+
+      function statusPill(status) {
+        if (status === LIFECYCLE.CHECKED_IN) return 'ok';
+        if (status === LIFECYCLE.WFH || status === LIFECYCLE.CANCELED) return 'err';
+        return '';
+      }
+
+      function getBookingsStore() {
+        return readJSON(LS_KEYS.bookings, {});
+      }
+
+      function setBookingsStore(store) {
+        localStorage.setItem(LS_KEYS.bookings, JSON.stringify(store));
+      }
+
+      function getUserBookingsStore() {
+        return readJSON(LS_KEYS.userBookings, {});
+      }
+
+      function setUserBookingsStore(store) {
+        localStorage.setItem(LS_KEYS.userBookings, JSON.stringify(store));
+      }
+
+      function getLifecycleStore() {
+        return readJSON(LS_KEYS.lifecycle, {});
+      }
+
+      function setLifecycleStore(store) {
+        localStorage.setItem(LS_KEYS.lifecycle, JSON.stringify(store));
+      }
+
+      function lifecycleKey(userId, dateISO) {
+        return `${userId}::${dateISO}`;
+      }
+
+      function seatIdForUserDate(userId, dateISO) {
+        const bookings = getBookingsStore();
+        const day = bookings[dateISO] || {};
+        const seatId = getUserBookingsStore()[lifecycleKey(userId, dateISO)];
+        return seatId && day[seatId] ? seatId : (seatId || null);
+      }
+
+      function releaseSeatForUserDate(userId, dateISO) {
+        const seatId = seatIdForUserDate(userId, dateISO);
+        if (!seatId) return null;
+
+        const bookings = getBookingsStore();
+        if (bookings[dateISO]?.[seatId]) {
+          delete bookings[dateISO][seatId];
+          if (Object.keys(bookings[dateISO]).length === 0) delete bookings[dateISO];
+          setBookingsStore(bookings);
+        }
+
+        const userBookings = getUserBookingsStore();
+        delete userBookings[lifecycleKey(userId, dateISO)];
+        setUserBookingsStore(userBookings);
+        return seatId;
+      }
+
+      function addLifecycleLog(userId, dateISO, seatId, status) {
+        const logs = readJSON(LS_KEYS.lifecycleLogs, []);
+        logs.push({
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+          userId,
+          dateISO,
+          seatId,
+          status,
+          createdAt: new Date().toISOString(),
+        });
+        localStorage.setItem(LS_KEYS.lifecycleLogs, JSON.stringify(logs));
+      }
+
+      function updateLifecycleStatus(userId, dateISO, seatId, status) {
+        const store = getLifecycleStore();
+        const key = lifecycleKey(userId, dateISO);
+        const prev = store[key] || {};
+        store[key] = {
+          ...prev,
+          seatId: prev?.seatId || seatId || null,
+          status,
+          createdAt: prev?.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          checkinAt: status === LIFECYCLE.CHECKED_IN ? new Date().toISOString() : prev?.checkinAt || null,
+          wfhAt: status === LIFECYCLE.WFH ? new Date().toISOString() : prev?.wfhAt || null,
+          canceledAt: status === LIFECYCLE.CANCELED ? new Date().toISOString() : prev?.canceledAt || null,
+        };
+        setLifecycleStore(store);
+        addLifecycleLog(userId, dateISO, seatId || prev?.seatId || null, status);
+      }
+
+      function cancelBookingRecord(record) {
+        if (!record?.userId || !record?.dateISO) return;
+        if (!confirm(`Cancel booking for ${record.userId} on ${record.dateISO}?`)) return;
+
+        const seatId = releaseSeatForUserDate(record.userId, record.dateISO);
+        if (!seatId) {
+          setMessage('No active booking was found for that record.', 'err');
+          return;
+        }
+
+        updateLifecycleStatus(record.userId, record.dateISO, seatId, LIFECYCLE.CANCELED);
+        setMessage(`Booking canceled for ${record.userId} on ${record.dateISO}.`, 'ok');
+        renderAdminRecords();
+      }
+
+      function setAdminActionsEnabled(enabled) {
+        const buttons = ['importUsersBtn', 'clearUsersBtn', 'refreshBtn', 'exportBtn', 'adminLogoutBtn'];
+        buttons.forEach((id) => {
+          const el = $(id);
+          if (el) el.disabled = !enabled;
+        });
+        const fileInput = $('userUpload');
+        if (fileInput) fileInput.disabled = !enabled;
+      }
+
+      function renderAdminSummary(records) {
+        const host = $('adminSummary');
+        if (!host) return;
+        const counts = records.reduce((acc, r) => {
+          acc[r.status || 'UNKNOWN'] = (acc[r.status || 'UNKNOWN'] || 0) + 1;
+          return acc;
+        }, {});
+
+        host.innerHTML = `
+          <div class="summary-grid">
+            <div class="summary-card"><div class="summary-label">Total events</div><div class="summary-value">${records.length}</div></div>
+            <div class="summary-card"><div class="summary-label">Booked</div><div class="summary-value">${counts[ LIFECYCLE.BOOKED ] || 0}</div></div>
+            <div class="summary-card"><div class="summary-label">Checked-in</div><div class="summary-value">${counts[ LIFECYCLE.CHECKED_IN ] || 0}</div></div>
+            <div class="summary-card"><div class="summary-label">WFH / Canceled</div><div class="summary-value">${(counts[ LIFECYCLE.WFH ] || 0) + (counts[ LIFECYCLE.CANCELED ] || 0)}</div></div>
+          </div>
+        `;
+      }
+
+      function renderAdminRecords() {
+        const host = $('adminRecords');
+        if (!host) return;
+
+        const filterType = $('filterType')?.value || 'ALL';
+        const records = getLifecycleRecordsAll()
+          .filter((r) => (filterType === 'ALL' ? true : String(r.status || '') === filterType))
+          .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+
+        renderAdminSummary(records);
+        host.innerHTML = '';
+
+        if (!records.length) {
+          host.innerHTML = '<div class="table-empty">No lifecycle records yet.</div>';
+          return;
+        }
+
+        let bookings = {};
+        try {
+          bookings = JSON.parse(localStorage.getItem('deskbook.bookings.v1') || '{}');
+        } catch {
+          bookings = {};
+        }
+
+        for (const r of records) {
+          const seatId = r.seatId || '';
+          const pill = statusPill(r.status || '');
+          const isActiveBooking = String(r.status || '') === LIFECYCLE.BOOKED;
+          const row = document.createElement('div');
+          row.className = 'table-row';
+          row.innerHTML = `
+            <div class="table-col">
+              <div><b>User</b>: ${r.userId}</div>
+              <div class="table-meta">${r.dateISO}</div>
+            </div>
+            <div class="table-col">
+              <div><b>Seat</b>: ${seatId || '-'}</div>
+              <div class="table-meta">${bookings[r.dateISO]?.[seatId] ? 'Booked' : 'Released'}</div>
+            </div>
+            <div class="table-col">
+              <div class="pill ${pill}">${r.status || ''}</div>
+              <div class="table-meta">${r.createdAt ? new Date(r.createdAt).toLocaleString() : ''}</div>
+            </div>
+            <div class="table-col">
+              <button class="btn secondary" type="button" data-cancel-user="${r.userId}" data-cancel-date="${r.dateISO}" ${isActiveBooking ? '' : 'disabled'}>${isActiveBooking ? 'Cancel booking' : 'No action'}</button>
+            </div>
+          `;
+          const cancelBtn = row.querySelector('[data-cancel-user]');
+          cancelBtn?.addEventListener('click', () => cancelBookingRecord({ userId: cancelBtn.getAttribute('data-cancel-user'), dateISO: cancelBtn.getAttribute('data-cancel-date') }));
+          host.appendChild(row);
+        }
+      }
+
+      function exportAdminData() {
+        const payload = { exportedAt: new Date().toISOString(), records: getLifecycleRecordsAll() };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `deskbook-lifecycle-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      function resetLifecycleData() {
+        if (!confirm('Reset all bookings and lifecycle logs? This will clear the current booking cycle and start fresh.')) return;
+        localStorage.removeItem('deskbook.bookings.v1');
+        localStorage.removeItem('deskbook.userBookings.v1');
+        localStorage.removeItem('deskbook.lifecycle.v1');
+        localStorage.removeItem('deskbook.lifecycleLogs.v1');
+        localStorage.setItem('deskbook.bookings.v1', JSON.stringify({}));
+        localStorage.setItem('deskbook.userBookings.v1', JSON.stringify({}));
+        localStorage.setItem('deskbook.lifecycle.v1', JSON.stringify({}));
+        localStorage.setItem('deskbook.lifecycleLogs.v1', JSON.stringify([]));
+        setMessage('Lifecycle reset complete. You can start a new booking cycle.', 'ok');
+        renderAdminRecords();
+      }
+
+      $('backBtn').addEventListener('click', () => {
+        window.location.href = 'index.html';
+      });
+
+      $('adminLoginBtn').addEventListener('click', () => {
+        adminLogin();
+        if (adminIsAuthed()) {
+          renderAdminRecords();
+          renderUserImportSummary();
+        }
+      });
+      $('adminLogoutBtn').addEventListener('click', () => {
+        adminLogout();
+        renderAdminRecords();
+        renderUserImportSummary();
+      });
+      $('refreshBtn').addEventListener('click', () => renderAdminRecords());
+      $('exportBtn').addEventListener('click', exportAdminData);
+      $('resetBtn').addEventListener('click', resetLifecycleData);
+      $('filterType').addEventListener('change', () => renderAdminRecords());
+      $('importUsersBtn').addEventListener('click', () => importUsersFromFile());
+      $('downloadTemplateBtn').addEventListener('click', () => downloadUserTemplate());
+      $('clearUsersBtn').addEventListener('click', () => clearImportedUsers());
+
+      window.addEventListener('storage', (event) => {
+        if (event.key === 'deskbook.bookings.v1' || event.key === 'deskbook.lifecycleLogs.v1' || event.key === 'deskbook.lifecycle.v1') {
+          renderAdminRecords();
+        }
+      });
+
+      setAdminActionsEnabled(adminIsAuthed());
+      renderUserImportSummary();
+      if (adminIsAuthed()) {
+        renderAdminRecords();
+      } else {
+        renderAdminSummary([]);
+      }
+    })();
+  </script>
+</body>
+</html>
+

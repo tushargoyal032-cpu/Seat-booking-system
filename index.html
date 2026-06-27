@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" />
+  <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+  <meta http-equiv="Referrer-Policy" content="strict-origin-when-cross-origin" />  <title>Desk Booking System</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div>
+        <h1>Desk Booking</h1>
+        <p class="sub">Book a seat by choosing a date, selecting it on the map, and confirming your reservation.</p>
+      </div>
+      <div class="user-panel">
+        <div class="window" style="min-width:220px">
+          <div class="summary-label">Signed in as</div>
+          <div id="currentUserValue" class="summary-value">Loading...</div>
+        </div>
+        <div class="hint" id="userHint"></div>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="controls">
+        <div class="control">
+          <label class="label" for="dateInput">Booking Date</label>
+          <input id="dateInput" class="input" type="date" />
+          <div class="hint" id="dateHint"></div>
+        </div>
+
+        <div class="control">
+          <label class="label">Booking Window</label>
+          <div class="window">
+            <div>Opens: <b id="openTimeText">1:00 PM</b></div>
+            <div>Rule: <b>Next 5 weekdays</b> only, weekends ignored</div>
+          </div>
+        </div>
+
+        <div class="control">
+          <div id="bookingSummary" class="window summary-panel" aria-live="polite"></div>
+        </div>
+
+        <div class="control actions">
+          <button id="bookBtn" class="btn" disabled>Book</button>
+          <button id="clearSelectionBtn" class="btn secondary" type="button">Clear Selection</button>
+        </div>
+
+        <div class="control actions">
+          <button id="wfhBtn" class="btn secondary" disabled>Work from Home</button>
+          <button id="checkinBtn" class="btn secondary" disabled>Check-in</button>
+          <button id="cancelBtn" class="btn danger" disabled>Cancel</button>
+        </div>
+
+        <div class="message" id="message" aria-live="polite"></div>
+      </section>
+
+      <section class="map" aria-label="Seat map">
+        <div class="legend">
+          <div class="legend-item"><span class="swatch zone-a"></span>Zone A</div>
+          <div class="legend-item"><span class="swatch zone-b"></span>Zone B</div>
+          <div class="legend-item"><span class="swatch zone-c"></span>Zone C</div>
+          <div class="legend-item"><span class="swatch zone-d"></span>Zone D</div>
+          <div class="legend-item"><span class="swatch zone-e"></span>Zone E</div>
+        </div>
+
+        <div class="subsection-title">My Next 5 Days</div>
+        <div id="myNext5Days" class="next-days"></div>
+
+        <div class="subsection-title">Seat map</div>
+        <div id="seatGrid" class="seat-grid"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="admin-toggle">
+        <a id="adminLinkBtn" class="btn secondary" href="admin.html" style="margin-left:10px; display:inline-block; text-decoration:none">Open Admin Page</a>
+        <a id="userLoginLink" class="btn secondary" href="login.html" style="margin-left:10px; display:inline-block; text-decoration:none">User Login</a>
+      </div>
+
+      <div style="margin-top:6px">
+        Persistence: <code>localStorage</code> (bookings, user assignments, and lifecycle records).
+      </div>
+      <div class="admin-note">
+        Admin access is handled on the dedicated admin page and is session-protected.
+      </div>
+    </footer>
+  </div>
+
+  <script src="script.js?v=2"></script>
+</body>
+</html>
+
